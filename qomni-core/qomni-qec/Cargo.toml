@@ -1,0 +1,12 @@
+[package]
+name = "qomni-qec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Q-OMNISCOPE v0.9 — QEC closed-loop: space-time hypergraph, Pauli error propagation, decoder interface & compiler-aware scheduling"
+
+[dependencies]
+qomni-parser  = { path = "../qomni-parser" }
+qomni-cost    = { path = "../qomni-cost" }
+qomni-ftqc    = { path = "../qomni-ftqc" }
+qomni-lattice = { path = "../qomni-lattice" }

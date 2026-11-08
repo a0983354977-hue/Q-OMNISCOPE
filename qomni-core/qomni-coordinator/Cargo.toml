@@ -1,0 +1,29 @@
+[package]
+name = "qomni-coordinator"
+version = "0.6.0"
+edition = "2021"
+description = "Q-OMNISCOPE cluster coordinator daemon — job scheduling, worker management, frontier aggregation"
+
+[[bin]]
+name = "qomni-coordinator"
+path = "src/main.rs"
+
+[dependencies]
+qomni-grpc = { path = "../qomni-grpc" }
+qomni-partitioner = { path = "../qomni-partitioner" }
+qomni-dht = { path = "../qomni-dht" }
+qomni-parser = { path = "../qomni-parser" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+tonic = "0.12"
+prost = "0.13"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+thiserror = "2"
+dashmap = "6"
+parking_lot = "0.12"

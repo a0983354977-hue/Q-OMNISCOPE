@@ -1,0 +1,13 @@
+[package]
+name = "qomni-mcts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Q-OMNISCOPE v0.7 — MCTS-guided RL superoptimizer: autonomous circuit rewriting via Monte Carlo Tree Search"
+
+[dependencies]
+qomni-parser  = { path = "../qomni-parser" }
+qomni-cost    = { path = "../qomni-cost" }
+qomni-eqsat   = { path = "../qomni-eqsat" }
+qomni-ftqc    = { path = "../qomni-ftqc" }
+qomni-runtime = { path = "../qomni-runtime" }

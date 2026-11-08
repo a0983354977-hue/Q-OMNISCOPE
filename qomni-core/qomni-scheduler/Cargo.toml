@@ -1,0 +1,9 @@
+[package]
+name = "qomni-scheduler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+qomni-cost = { path = "../qomni-cost" }

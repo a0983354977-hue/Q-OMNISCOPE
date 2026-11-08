@@ -1,0 +1,32 @@
+# Local tools and workspace metadata
+.tools/
+.freebuff/
+.qodo/
+
+# Build outputs and dependencies
+out/
+build/
+dist/
+node_modules/
+target/
+qomniscope-studio/src-tauri/gen/
+*.exe
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

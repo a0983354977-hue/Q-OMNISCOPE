@@ -1,0 +1,24 @@
+## Q-OMNISCOPE v0.2 engine dependencies
+
+## Core (required): ZX-calculus graph rewriting
+pyzx>=0.8
+
+## Optional engines (each stage degrades honestly when one is absent):
+##  - hardware-aware transpilation + IR <-> Qiskit exchange
+qiskit>=1.0
+##  - independent equivalence checker (the final verdict)
+mqt-qcec>=3.0
+##  - numpy is used by the soundness tests (also pulled in by qiskit)
+numpy>=1.24
+
+## Engine 02 (Quartz) has no published wheel and no bundled binary.
+## The native rule-search driver is built in and always available. To use a
+## real Quartz build, set QUARTZ_BIN to an executable that accepts:
+##     <in.qasm> <out.qasm> <objective>
+## (a thin wrapper around Quartz's `test_optimize` satisfies this). Its output
+## is added as an extra candidate and still has to pass QCEC.
+z3-solver>=5.0
+
+## v0.5 engines
+gudhi>=3.10  # persistent homology (Engine 07)
+# Lean 4 toolchain: .tools/lean-*/bin/lean.exe (Engine 06, not pip)

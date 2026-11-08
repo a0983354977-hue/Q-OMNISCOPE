@@ -1,0 +1,10 @@
+[package]
+name = "qomni-ftqc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Q-OMNISCOPE v0.7 — Fault-Tolerant cost model: magic-state distillation & surface-code footprint"
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+qomni-cost   = { path = "../qomni-cost" }

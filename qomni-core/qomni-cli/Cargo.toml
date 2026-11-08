@@ -1,0 +1,15 @@
+[package]
+name = "qomni-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "qomni-core"
+path = "src/main.rs"
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+qomni-cost = { path = "../qomni-cost" }
+qomni-scheduler = { path = "../qomni-scheduler" }
+qomni-bridge = { path = "../qomni-bridge" }

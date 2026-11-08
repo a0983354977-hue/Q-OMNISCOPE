@@ -1,0 +1,317 @@
+// Q-OMNISCOPE v0.6 — 分散式叢集 gRPC 協定
+// 真實分散式量子電路合成，無模擬，極端環境生產部署
+syntax = "proto3";
+package qomni.cluster.v1;
+
+// ==========================================================================
+// 基礎型別
+// ==========================================================================
+
+message Empty {}
+
+message Ack {
+  bool ok = 1;
+  string error = 2;           // 非空表示失敗原因
+}
+
+// 時間戳（Unix 奈秒，避免 protobuf Timestamp 的跨語言序列化開銷）
+message Timestamp {
+  fixed64 unix_nanos = 1;
+}
+
+// ==========================================================================
+// 作業提交 (Job Spec)
+// ==========================================================================
+
+message JobSpec {
+  string input_qasm = 1;             // 完整 OpenQASM 2.0 電路文字
+  uint32 num_qubits = 2;
+  uint32 num_clbits = 3;
+
+  // 叢集參數
+  uint32 min_workers = 4;            // 最少 worker 節點數
+  uint32 max_workers = 5;            // 最多 worker 節點數（自動伸縮上限）
+  uint32 eqsat_iterations = 6;       // 每子圖 egglog 疊代次數
+
+  // 成本目標
+  string objective = 7;              // balanced|gate|tcount|depth
+
+  // 硬體目標（非空時啟動即時反饋閉環）
+  string target_backend = 8;         // IBM QPU 名稱 / AWS Braket ARN / "mock"
+  double max_error_rate = 9;         // 即時錯誤率上限（硬體反饋啟用時生效）
+
+  // 約束條件
+  map<string, double> constraints = 10;  // max_t, max_depth, max_gates, ...
+  bool verify = 11;                  // 是否執行 QCEC 驗證
+  uint32 verify_timeout_secs = 12;
+
+  // 使用者中繼資料
+  string user_meta = 15;             // 自由格式 JSON
+}
+
+enum JobStatus {
+  JOB_STATUS_UNSPECIFIED = 0;
+  JOB_STATUS_QUEUED = 1;             // 排隊等待排程
+  JOB_STATUS_RUNNING = 2;            // 執行中
+  JOB_STATUS_COMPLETED = 3;          // 成功完成
+  JOB_STATUS_FAILED = 4;             // 失敗
+  JOB_STATUS_CANCELLED = 5;          // 取消
+  JOB_STATUS_PARTIALLY_FAILED = 6;   // 部分子電路失敗，但主結果可用
+}
+
+message JobHandle {
+  string job_id = 1;                 // UUID v4
+  Timestamp created_at = 2;
+}
+
+message JobStatusResponse {
+  JobHandle handle = 1;
+  JobStatus status = 2;
+  repeated SubCircuitStatus sub_circuits = 3;  // 每個子圖的狀態
+  string result_qasm = 4;            // 完成時的最終 QASM
+  string result_proof = 5;           // 形式化證明證書路徑
+  string error = 6;                  // 失敗原因
+  double progress_pct = 7;           // 0.0 ~ 100.0
+  Timestamp started_at = 8;
+  Timestamp completed_at = 9;
+  uint32 workers_used = 10;          // 實際參與的 worker 數
+  map<string, string> metrics = 11;  // gates_before/after, t_count_reduction, ...
+}
+
+message SubCircuitStatus {
+  string subcircuit_id = 1;
+  string assigned_worker = 2;
+  JobStatus status = 3;
+  double cost = 4;
+  string error = 5;
+  uint32 gates_in = 6;
+  uint32 gates_out = 7;
+  bool verified = 8;
+  bool proof_checked = 9;
+}
+
+message JobList {
+  repeated JobStatusResponse jobs = 1;
+}
+
+message LogLine {
+  string job_id = 1;
+  string subcircuit_id = 2;
+  string worker_id = 3;
+  string level = 4;                  // DEBUG|INFO|WARN|ERROR
+  string message = 5;
+  Timestamp ts = 6;
+}
+
+// ==========================================================================
+// 子圖飽和 (EqSat SubCircuit)
+// ==========================================================================
+
+message SaturateRequest {
+  string job_id = 1;
+  string subcircuit_id = 2;
+  string qasm = 3;                   // 子圖 QASM 文字
+  uint32 iterations = 4;
+  string objective = 5;
+  string edges = 6;                  // "0-1,1-2,2-3" 耦合圖
+  repeated string rewrite_rules = 7; // 自訂重寫規則（可選）
+}
+
+message SaturateResponse {
+  string subcircuit_id = 1;
+  string result_qasm = 2;            // 飽和後提取的最佳 QASM
+  uint32 gates_before = 3;
+  uint32 gates_after = 4;
+  uint32 t_count_before = 5;
+  uint32 t_count_after = 6;
+  double cost = 7;
+  uint32 segments = 8;
+  uint32 saturated_segments = 9;
+  uint32 skipped_segments = 10;
+  string error = 11;
+  double elapsed_secs = 12;
+}
+
+// ==========================================================================
+// 驗證
+// ==========================================================================
+
+message VerifyRequest {
+  string job_id = 1;
+  string subcircuit_id = 2;
+  string original_qasm = 3;
+  string optimized_qasm = 4;
+  uint32 timeout_secs = 5;
+}
+
+message VerifyResponse {
+  string subcircuit_id = 1;
+  bool equivalent = 2;               // QCEC 裁判結果
+  string method = 3;                 // "mqt_qcec" | "zx_simplify"
+  string detail = 4;
+  double elapsed_secs = 5;
+  string error = 6;
+}
+
+message ProofRequest {
+  string job_id = 1;
+  string subcircuit_id = 2;
+  string lean_source = 3;            // Lean 4 定理文字
+  uint32 timeout_secs = 4;
+}
+
+message ProofResponse {
+  string subcircuit_id = 1;
+  bool verified = 2;                 // Lean 4 kernel 驗證結果
+  string detail = 3;
+  double elapsed_secs = 4;
+  string error = 5;
+}
+
+// ==========================================================================
+// 叢集內部通訊
+// ==========================================================================
+
+message WorkerInfo {
+  string worker_id = 1;              // UUID v4
+  string host = 2;
+  uint32 port = 3;
+  uint32 num_cpus = 4;
+  uint64 memory_bytes = 5;
+  repeated string capabilities = 6;  // "eqsat", "verify", "lean", "hardware_probe"
+  double load_factor = 7;            // 0.0=閒置, 1.0=滿載
+  Timestamp started_at = 8;
+  string version = 9;                // qomni-core 版本
+}
+
+message CoordinatorAssignment {
+  bool accepted = 1;
+  string coordinator_id = 2;
+  string reason = 3;                 // 拒絕原因
+  uint32 heartbeat_interval_secs = 4;
+}
+
+message HeartbeatRequest {
+  WorkerInfo worker = 1;
+  repeated string running_jobs = 2;  // 該 worker 當前執行的 job_id 列表
+}
+
+message HeartbeatResponse {
+  bool accept = 1;
+  repeated string cancel_jobs = 2;   // coordinator 要求取消的工作
+}
+
+// ==========================================================================
+// 分散式 Frontier 同步 (DHT gossip)
+// ==========================================================================
+
+message FrontierEntry {
+  fixed64 hash = 1;                  // structural_hash
+  double cost = 2;
+  string worker_id = 3;              // 擁有最佳解的 worker
+  string subcircuit_id = 4;
+  Timestamp timestamp = 5;
+}
+
+message FrontierDelta {
+  string job_id = 1;
+  string from_worker = 2;
+  repeated FrontierEntry updates = 3;  // 該 worker 新發現的最佳 frontier
+  uint64 epoch = 4;                   // 單調遞增，用於檢測衝突
+}
+
+message FetchRequest {
+  string job_id = 1;
+  string subcircuit_id = 2;
+  string requesting_worker = 3;
+}
+
+message FetchResponse {
+  FrontierEntry best = 1;
+  string qasm = 2;                     // 最佳解對應的完整 QASM
+}
+
+// ==========================================================================
+// 硬體遙測 (Hardware Telemetry)
+// ==========================================================================
+
+message HardwareProbeRequest {
+  string backend_name = 1;           // IBM QPU / AWS Braket / "mock"
+  repeated int32 qubits = 2;         // 指定量子位元（空=全部）
+}
+
+message QubitCalibration {
+  int32 qubit_id = 1;
+  double t1_us = 2;                  // T1 退相干 (μs)
+  double t2_us = 3;                  // T2 退相干 (μs)
+  double readout_error = 4;
+  double single_qubit_gate_error = 5;
+  double cx_error = 6;               // CNOT 錯誤率
+  double frequency_ghz = 7;
+  double anharmonicity_mhz = 8;
+}
+
+message CrosstalkEntry {
+  int32 qubit_a = 1;
+  int32 qubit_b = 2;
+  double crosstalk_strength = 3;     // 0.0=無, 1.0=最大串擾
+}
+
+message NoiseTopology {
+  string backend_name = 1;
+  Timestamp measured_at = 2;
+  repeated QubitCalibration qubits = 3;
+  repeated CrosstalkEntry crosstalk = 4;
+  repeated int32 coupling_map_a = 5;  // flat pairs: [0,1, 1,2, ...]
+  repeated int32 coupling_map_b = 6;
+  double avg_t1_us = 7;
+  double avg_t2_us = 8;
+  double avg_cx_error = 9;
+  double avg_readout_error = 10;
+}
+
+message NoiseInjectionRequest {
+  string job_id = 1;
+  NoiseTopology noise = 2;
+  double max_error_rate = 3;
+}
+
+message NoiseInjectionResponse {
+  string job_id = 1;
+  bool reroute_needed = 2;
+  repeated int32 hot_qubits = 3;      // 需避開的高錯誤率位元
+  string adjusted_qasm = 4;           // 繞道後的 QASM
+  string report = 5;
+}
+
+// ==========================================================================
+// Service 定義
+// ==========================================================================
+
+service ClusterCoordinator {
+  // 作業管理
+  rpc SubmitJob(JobSpec) returns (JobHandle);
+  rpc GetJobStatus(JobHandle) returns (JobStatusResponse);
+  rpc ListJobs(Empty) returns (JobList);
+  rpc CancelJob(JobHandle) returns (Ack);
+  rpc StreamJobLogs(JobHandle) returns (stream LogLine);
+}
+
+service EqSatWorker {
+  // 核心計算
+  rpc SaturateSubCircuit(SaturateRequest) returns (SaturateResponse);
+  rpc VerifySubCircuit(VerifyRequest) returns (VerifyResponse);
+  rpc CheckProof(ProofRequest) returns (ProofResponse);
+  // 硬體遙測
+  rpc ProbeHardware(HardwareProbeRequest) returns (NoiseTopology);
+  rpc InjectNoise(NoiseInjectionRequest) returns (NoiseInjectionResponse);
+  // 生命週期
+  rpc Ping(Empty) returns (Ack);
+}
+
+service ClusterInternal {
+  rpc Register(WorkerInfo) returns (CoordinatorAssignment);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc SyncFrontier(FrontierDelta) returns (Ack);
+  rpc FetchBest(FetchRequest) returns (FetchResponse);
+}

@@ -1,0 +1,12 @@
+[package]
+name = "qomni-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Q-OMNISCOPE v0.7 — Runtime noise-aware routing: live hardware calibration injection & dynamic rerouting"
+
+[dependencies]
+qomni-parser  = { path = "../qomni-parser" }
+qomni-cost    = { path = "../qomni-cost" }
+serde         = { version = "1", features = ["derive"] }
+serde_json    = "1"

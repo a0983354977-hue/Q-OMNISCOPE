@@ -1,0 +1,11 @@
+[package]
+name = "qomni-lattice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Q-OMNISCOPE v0.8 — Surface-code lattice surgery: patch layout & spacetime schedule synthesis"
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+qomni-cost   = { path = "../qomni-cost" }
+qomni-ftqc   = { path = "../qomni-ftqc" }

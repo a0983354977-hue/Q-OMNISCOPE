@@ -1,0 +1,27 @@
+[package]
+name = "qomni-cluster-worker"
+version = "0.6.0"
+edition = "2021"
+description = "Q-OMNISCOPE cluster worker daemon — EqSat sub-circuit saturation, verification, proof checking"
+
+[[bin]]
+name = "qomni-worker"
+path = "src/main.rs"
+
+[dependencies]
+qomni-grpc = { path = "../qomni-grpc" }
+qomni-eqsat = { path = "../qomni-eqsat" }
+qomni-parser = { path = "../qomni-parser" }
+qomni-cost = { path = "../qomni-cost" }
+qomni-verifier = { path = "../qomni-verifier" }
+
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+tonic = "0.12"
+prost = "0.13"
+uuid = { version = "1", features = ["v4"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+clap = { version = "4", features = ["derive"] }
+sysinfo = "0.31"

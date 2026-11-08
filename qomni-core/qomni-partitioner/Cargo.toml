@@ -1,0 +1,11 @@
+[package]
+name = "qomni-partitioner"
+version = "0.6.0"
+edition = "2021"
+description = "Q-OMNISCOPE circuit partitioner — splits large quantum circuits for distributed EqSat"
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }

@@ -1,0 +1,9 @@
+[package]
+name = "qomni-eqsat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+qomni-parser = { path = "../qomni-parser" }
+egglog = "3.0.0"
