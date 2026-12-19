@@ -10,3 +10,5 @@ qomni-parser  = { path = "../qomni-parser" }
 qomni-cost    = { path = "../qomni-cost" }
 qomni-ftqc    = { path = "../qomni-ftqc" }
 qomni-lattice = { path = "../qomni-lattice" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

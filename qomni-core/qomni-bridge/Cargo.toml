@@ -14,3 +14,4 @@ qomni-cost = { path = "../qomni-cost" }
 qomni-scheduler = { path = "../qomni-scheduler" }
 qomni-eqsat = { path = "../qomni-eqsat" }
 qomni-verifier = { path = "../qomni-verifier" }
+qomni-qec = { path = "../qomni-qec" }

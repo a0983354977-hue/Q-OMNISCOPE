@@ -1554,6 +1554,7 @@ dependencies = [
  "qomni-cost",
  "qomni-eqsat",
  "qomni-parser",
+ "qomni-qec",
  "qomni-scheduler",
  "qomni-verifier",
 ]
@@ -1712,6 +1713,8 @@ dependencies = [
  "qomni-ftqc",
  "qomni-lattice",
  "qomni-parser",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

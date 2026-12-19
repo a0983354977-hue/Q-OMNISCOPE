@@ -89,8 +89,13 @@ def solve(pool: Sequence[Any], *,
 
 
 def solve_with_noise(pool, noise, *, objective="balanced", error_threshold=0.01, constraints=None, top_k=None):
-    """v0.6: noise-aware candidate selection. Filters candidates whose
-    implied qubit usage hits hot qubits, then delegates to solve()."""
-    constraints = dict(constraints or {})
-    # basic feasibility: reuse base solver with original constraints
-    return solve(pool, constraints=constraints, objective=objective, top_k=top_k)
+    """Noise-aware selection is not implemented.
+
+    This function must not pretend to use the noise topology: it returns an
+    explicit UNSUPPORTED result instead of silently delegating to solve().
+    """
+    return {
+        "status": "unsupported",
+        "detail": "solve_with_noise is not implemented; no noise-aware selection was performed",
+        "noise_used": False,
+    }

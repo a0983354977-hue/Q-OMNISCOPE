@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "qomni://schemas/qec_experiment.schema.json",
+  "title": "Q-OMNISCOPE QEC Experiment Specification",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "experiment_id",
+    "experiment_name",
+    "experiment_type",
+    "creation_time",
+    "source_type",
+    "backend",
+    "random_seed",
+    "circuit_source",
+    "circuit_format",
+    "code_family",
+    "code_distance",
+    "rounds",
+    "detector_count",
+    "observable_count",
+    "circuit_hash",
+    "noise_model_id",
+    "noise_model_type",
+    "physical_error_parameters",
+    "gate_error_parameters",
+    "measurement_error_parameters",
+    "idle_error_parameters",
+    "unsupported_noise_channels",
+    "decoder_name",
+    "decoder_version",
+    "decoder_configuration",
+    "matching_graph_hash",
+    "decomposition_configuration",
+    "requested_shots",
+    "maximum_errors",
+    "actual_shots",
+    "actual_errors",
+    "batch_size",
+    "worker_count",
+    "logical_error_rate",
+    "confidence_interval",
+    "confidence_level",
+    "statistical_method",
+    "completion_status"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0.0"},
+    "experiment_id": {"type": "string", "minLength": 1},
+    "experiment_name": {"type": "string", "minLength": 1},
+    "experiment_type": {"type": "string", "enum": ["rotated_surface_code_memory"]},
+    "creation_time": {"type": "string", "minLength": 1},
+    "source_type": {
+      "type": "string",
+      "enum": ["REAL_SIMULATION", "REAL_HARDWARE", "HEURISTIC", "MOCK", "UNAVAILABLE"]
+    },
+    "backend": {"type": "string", "enum": ["stim"]},
+    "random_seed": {"type": "integer", "minimum": 0},
+    "circuit_source": {"type": "string", "minLength": 1},
+    "circuit_format": {"type": "string", "enum": ["stim"]},
+    "code_family": {"type": "string", "enum": ["rotated_surface_code"]},
+    "code_distance": {"type": "integer", "minimum": 3},
+    "rounds": {"type": "integer", "minimum": 1},
+    "detector_count": {"type": ["integer", "null"], "minimum": 1},
+    "observable_count": {"type": ["integer", "null"], "minimum": 1},
+    "circuit_hash": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "noise_model_id": {"type": "string", "minLength": 1},
+    "noise_model_type": {"type": "string", "enum": ["circuit_level_depolarizing"]},
+    "physical_error_parameters": {
+      "type": "object",
+      "required": ["p"],
+      "properties": {"p": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}},
+      "additionalProperties": false
+    },
+    "gate_error_parameters": {
+      "type": "object",
+      "required": ["after_clifford_depolarization", "after_reset_flip_probability"],
+      "properties": {
+        "after_clifford_depolarization": {"type": "number", "minimum": 0, "exclusiveMaximum": 1},
+        "after_reset_flip_probability": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+      },
+      "additionalProperties": false
+    },
+    "measurement_error_parameters": {
+      "type": "object",
+      "required": ["before_measure_flip_probability"],
+      "properties": {
+        "before_measure_flip_probability": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+      },
+      "additionalProperties": false
+    },
+    "idle_error_parameters": {
+      "type": "object",
+      "required": ["before_round_data_depolarization"],
+      "properties": {
+        "before_round_data_depolarization": {"type": "number", "minimum": 0, "exclusiveMaximum": 1}
+      },
+      "additionalProperties": false
+    },
+    "unsupported_noise_channels": {"type": "array", "items": {"type": "string"}},
+    "decoder_name": {"type": "string", "enum": ["pymatching"]},
+    "decoder_version": {"type": "string", "minLength": 1},
+    "decoder_configuration": {
+      "type": "object",
+      "required": ["enable_correlations"],
+      "properties": {"enable_correlations": {"type": "boolean"}},
+      "additionalProperties": false
+    },
+    "matching_graph_hash": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+    "decomposition_configuration": {
+      "type": "object",
+      "required": ["decompose_errors"],
+      "properties": {"decompose_errors": {"type": "boolean"}},
+      "additionalProperties": false
+    },
+    "requested_shots": {"type": "integer", "minimum": 1},
+    "maximum_errors": {"type": ["integer", "null"], "minimum": 1},
+    "actual_shots": {"type": ["integer", "null"], "minimum": 0},
+    "actual_errors": {"type": ["integer", "null"], "minimum": 0},
+    "batch_size": {"type": "integer", "minimum": 1},
+    "worker_count": {"type": "integer", "minimum": 1},
+    "logical_error_rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "confidence_interval": {
+      "type": ["array", "null"],
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"type": "number", "minimum": 0, "maximum": 1}
+    },
+    "confidence_level": {"type": ["number", "null"], "exclusiveMinimum": 0, "exclusiveMaximum": 1},
+    "statistical_method": {
+      "type": ["string", "null"],
+      "enum": ["wilson", "rule_of_three", null]
+    },
+    "completion_status": {
+      "type": ["string", "null"],
+      "enum": ["CREATED", "VALIDATING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED", "INCOMPLETE", "UNSUPPORTED", null]
+    }
+  }
+}

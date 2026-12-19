@@ -16,14 +16,16 @@
 //! | [`SpaceTimeHypergraph`] | 3-D (x, y, t) graph of Pauli error events |
 //! | [`PauliErrorMatrix`] | Propagation of X/Z errors through lattice surgery |
 //! | [`SyndromeExtractor`] | Extract syndromes & measure Syndrome Extraction Distance |
-//! | [`DecoderInterface`] | Trait for MWPM / Neural decoders |
-//! | [`MwpmDecoder`] | Lightweight min-weight perfect matching (Blossom V approx.) |
-//! | [`MockDecoder`] | Deterministic test decoder |
+//! | [`DecoderInterface`] | Trait for decoders |
+//! | [`GreedyDecoder`] | Greedy nearest-neighbour pairing (NOT MWPM) |
+//! | [`MockDecoder`] | Deterministic test-only decoder — never part of a formal report |
 //! | [`compile_aware_schedule`] | Re-rank a LatticeSchedule by decoder friendliness |
 //! | [`ClosedLoopResult`] | Full compilation + QEC run summary |
 
 use std::collections::HashMap;
 use qomni_lattice::{LatticeSchedule, LatticeOpKind, MergeBasis};
+
+pub mod spec;
 
 // ---------------------------------------------------------------------------
 // Space-Time Hypergraph
@@ -259,7 +261,11 @@ pub struct Syndrome {
 /// small SED → decoder may confuse two adjacent error events.
 pub type SyndromeExtractionDistance = u32;
 
-/// Extracts syndromes from a [`SpaceTimeHypergraph`] and computes the SED.
+/// Node-threshold extractor over a heuristic hypergraph.
+///
+/// IMPORTANT: this is NOT circuit syndrome extraction from a stabilizer
+/// measurement. It filters heuristic error nodes by a fixed weight threshold.
+/// Real syndrome data comes from Stim detectors in the Python QEC pipeline.
 #[derive(Debug, Clone)]
 pub struct SyndromeExtractor {
     /// Minimum edge weight to consider a node as a "detected" syndrome.
@@ -359,29 +365,27 @@ pub trait DecoderInterface: Send + Sync {
 }
 
 // ---------------------------------------------------------------------------
-// MWPM Decoder (lightweight approximation)
+// Greedy Decoder (explicitly NOT MWPM)
 // ---------------------------------------------------------------------------
 
-/// Minimum Weight Perfect Matching decoder (greedy nearest-neighbour approximation).
+/// Greedy nearest-neighbour syndrome pairing.
 ///
-/// Full Blossom V is not implemented in pure Rust here to avoid adding a heavy
-/// dependency.  Instead, we use a greedy NN matching that runs in O(n²) and
-/// produces near-optimal results when syndromes are sparse.
-///
-/// For production use, the Python layer should call PyMatching via IPC.
+/// This is an O(n²) greedy heuristic, not minimum-weight perfect matching.
+/// The former `MwpmDecoder` name was incorrect and has been removed. Formal
+/// decoding uses PyMatching through the Python QEC pipeline.
 #[derive(Debug, Clone)]
-pub struct MwpmDecoder {
-    /// Physical error rate (used to weight matching costs).
+pub struct GreedyDecoder {
+    /// Physical error rate (kept for interface compatibility; not a matching weight).
     pub p_phys: f64,
 }
 
-impl MwpmDecoder {
+impl GreedyDecoder {
     pub fn new(p_phys: f64) -> Self {
         Self { p_phys }
     }
 }
 
-impl DecoderInterface for MwpmDecoder {
+impl DecoderInterface for GreedyDecoder {
     fn decode(&self, syndromes: &[Syndrome]) -> Vec<PauliCorrection> {
         if syndromes.is_empty() {
             return Vec::new();
@@ -418,7 +422,7 @@ impl DecoderInterface for MwpmDecoder {
     }
 
     fn name(&self) -> &'static str {
-        "mwpm-greedy"
+        "greedy-nearest-neighbour"
     }
 }
 
@@ -547,10 +551,10 @@ pub struct ClosedLoopResult {
     pub friendliness: DecoderFriendlinessScore,
     /// Corrections produced by the decoder.
     pub corrections: Vec<PauliCorrection>,
-    /// Estimated logical failure rate (heuristic: p_phys^(d/2)).
-    pub logical_failure_rate: f64,
-    /// Estimated decoding latency in microseconds (linear in syndrome count).
-    pub decoding_latency_us: f64,
+    /// HEURISTIC estimate only: p_phys^(d/2). Not a measured error rate.
+    pub heuristic_logical_failure_rate: f64,
+    /// HEURISTIC estimate only: 0.1 µs per syndrome node. Not a measured latency.
+    pub estimated_decoding_latency_us: f64,
 }
 
 impl ClosedLoopResult {
@@ -566,7 +570,7 @@ impl ClosedLoopResult {
         let corrections = decoder.decode(&syndromes);
         let friendliness = DecoderFriendlinessScore::compute(schedule, p_phys, extractor);
 
-        // Heuristic logical failure rate: p_phys^(d/2) where d is the code distance.
+        // HEURISTIC estimate only: p_phys^(d/2). Never treat as a measured rate.
         let d = schedule
             .layout
             .patches
@@ -574,21 +578,21 @@ impl ClosedLoopResult {
             .next()
             .map(|p| p.distance)
             .unwrap_or(3) as f64;
-        let logical_failure_rate = if p_phys > 0.0 {
+        let heuristic_logical_failure_rate = if p_phys > 0.0 {
             p_phys.powf(d / 2.0)
         } else {
             0.0
         };
 
-        // Decoding latency: 1 µs per 10 syndromes (rough MWPM O(n²) estimate).
-        let decoding_latency_us = syndromes.len() as f64 * 0.1;
+        // HEURISTIC estimate only: 0.1 µs per syndrome node. Not a measurement.
+        let estimated_decoding_latency_us = syndromes.len() as f64 * 0.1;
 
         ClosedLoopResult {
             schedule: schedule.clone(),
             friendliness,
             corrections,
-            logical_failure_rate,
-            decoding_latency_us,
+            heuristic_logical_failure_rate,
+            estimated_decoding_latency_us,
         }
     }
 }
@@ -749,19 +753,19 @@ mod tests {
     }
 
     #[test]
-    fn mwpm_decoder_pairs_syndromes() {
+    fn greedy_decoder_pairs_syndromes() {
         let syndromes = vec![
             Syndrome { x: 0, y: 0, t: 0, pauli: PauliType::Z },
             Syndrome { x: 1, y: 0, t: 0, pauli: PauliType::Z },
         ];
-        let dec = MwpmDecoder::new(1e-3);
+        let dec = GreedyDecoder::new(1e-3);
         let corr = dec.decode(&syndromes);
         assert_eq!(corr.len(), 1, "two syndromes should produce one correction");
     }
 
     #[test]
-    fn mwpm_decoder_empty_input() {
-        let dec = MwpmDecoder::new(1e-3);
+    fn greedy_decoder_empty_input() {
+        let dec = GreedyDecoder::new(1e-3);
         assert!(dec.decode(&[]).is_empty());
     }
 
@@ -808,9 +812,9 @@ mod tests {
         let ext = SyndromeExtractor::new(1e-4);
         let dec = MockDecoder::new();
         let result = ClosedLoopResult::run(&g, &s, &ext, &dec, 1e-3);
-        assert!(result.logical_failure_rate >= 0.0);
-        assert!(result.logical_failure_rate <= 1.0);
-        assert!(result.decoding_latency_us >= 0.0);
+        assert!(result.heuristic_logical_failure_rate >= 0.0);
+        assert!(result.heuristic_logical_failure_rate <= 1.0);
+        assert!(result.estimated_decoding_latency_us >= 0.0);
     }
 
     #[test]
@@ -820,6 +824,6 @@ mod tests {
         let ext = SyndromeExtractor::new(0.1);
         let dec = MockDecoder::new();
         let result = ClosedLoopResult::run(&g, &s, &ext, &dec, 0.0);
-        assert_eq!(result.logical_failure_rate, 0.0);
+        assert_eq!(result.heuristic_logical_failure_rate, 0.0);
     }
 }

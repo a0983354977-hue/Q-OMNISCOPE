@@ -13,6 +13,7 @@ pub fn run() {
             commands::get_noise_topology,
             commands::get_qec_status,
             commands::get_latest_run,
+            commands::get_latest_qec_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Q-OMNISCOPE Studio");

@@ -183,13 +183,13 @@ proc clusterStatus(jobId: string): string =
   unloadLib(lib)
 
 proc clusterCancel(jobId: string): string =
-  "{\"op\":\"cluster_cancel\",\"job_id\":\"" & jobId & "\",\"status\":\"acknowledged\"}"
+  "{\"op\":\"cluster_cancel\",\"job_id\":\"" & jobId & "\",\"status\":\"unavailable\",\"error\":\"no cluster coordinator is connected\"}"
 
 proc clusterList(): string =
-  "{\"op\":\"cluster_list\",\"jobs\":[]}"
+  "{\"op\":\"cluster_list\",\"status\":\"unavailable\",\"error\":\"no cluster coordinator is connected\"}"
 
 proc clusterWorkers(): string =
-  "{\"op\":\"cluster_workers\",\"workers\":[]}"
+  "{\"op\":\"cluster_workers\",\"status\":\"unavailable\",\"error\":\"no cluster coordinator is connected\"}"
 
 # ---------------------------------------------------------------------------
 # v0.6 hardware commands

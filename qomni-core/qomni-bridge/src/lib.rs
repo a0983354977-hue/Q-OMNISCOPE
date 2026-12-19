@@ -22,8 +22,6 @@
 //!
 //! v0.6 adds: cluster_submit, cluster_status, hardware_probe ops + ABI v2.
 
-use std::time::SystemTime;
-
 use qomni_cost::{Features, Topology};
 use qomni_scheduler::{rank, Candidate, Ranked};
 
@@ -310,41 +308,27 @@ pub fn handle_request(input: &str) -> String {
                 Err(e) => error_json(&e, "lean"),
             }
         }
-        // ---- v0.6 distributed ops (forwarding stubs via FFI) ----
-        "cluster_submit" => {
+        // ---- QEC specification validation (shared schema contract) ----
+        "qec_validate" => {
             let raw = req.candidates.first().map(|c| c.source.as_str()).unwrap_or("");
-            if raw.is_empty() {
-                return error_json("cluster_submit needs a JSON body", "cluster_submit");
+            if raw.trim().is_empty() {
+                return error_json("qec_validate needs a JSON specification body", "qec_validate");
             }
-            let ns = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-            let job_id = format!("job-{ns:x}");
-            format!(
-                "{{\"core\":\"{}\",\"op\":\"cluster_submit\",\"status\":\"queued\",\"job_id\":\"{}\"}}",
-                VERSION, job_id
-            )
+            qomni_qec::spec::validate_experiment_spec_json_text(raw)
         }
-        "cluster_status" => {
-            let raw = req.candidates.first().map(|c| c.source.as_str()).unwrap_or("");
-            let job_id = raw.trim();
-            if job_id.is_empty() {
-                return error_json("cluster_status needs a job_id", "cluster_status");
-            }
-            format!(
-                "{{\"core\":\"{}\",\"op\":\"cluster_status\",\"job_id\":\"{}\",\"status\":\"unknown\"}}",
-                VERSION, job_id
-            )
-        }
-        "hardware_probe" => {
-            let raw = req.candidates.first().map(|c| c.source.as_str()).unwrap_or("");
-            let backend = raw.trim();
-            if backend.is_empty() {
-                return error_json("hardware_probe needs a backend name", "hardware_probe");
-            }
-            format!(
-                "{{\"core\":\"{}\",\"op\":\"hardware_probe\",\"backend\":\"{}\",\"status\":\"acknowledged\"}}",
-                VERSION, backend
-            )
-        }
+        // ---- v0.6 distributed ops: not available (no coordinator/hardware connected) ----
+        "cluster_submit" => error_json(
+            "cluster_submit is unavailable: no cluster coordinator is connected",
+            "cluster_submit",
+        ),
+        "cluster_status" => error_json(
+            "cluster_status is unavailable: no cluster coordinator is connected",
+            "cluster_status",
+        ),
+        "hardware_probe" => error_json(
+            "hardware_probe is unavailable: no hardware telemetry source is connected",
+            "hardware_probe",
+        ),
         other => error_json(&format!("unknown op '{other}'"), other),
     }
 }
@@ -447,17 +431,28 @@ mod tests {
     }
 
     #[test]
-    fn cluster_submit_returns_job_id() {
+    fn cluster_submit_is_explicitly_unavailable() {
         let json = handle_request("op=cluster_submit\n@@label spec\n{\"min_workers\":4}\n");
-        assert!(json.contains("\"status\":\"queued\""), "{json}");
-        assert!(json.contains("\"job_id\""), "{json}");
+        assert!(json.contains("unavailable"), "{json}");
+        assert!(!json.contains("queued"), "{json}");
     }
 
     #[test]
-    fn hardware_probe_acknowledges() {
+    fn hardware_probe_is_explicitly_unavailable() {
         let json = handle_request("op=hardware_probe\n@@label backend\nFakeSherbrooke\n");
-        assert!(json.contains("\"backend\":\"FakeSherbrooke\""), "{json}");
-        assert!(json.contains("\"status\":\"acknowledged\""), "{json}");
+        assert!(json.contains("unavailable"), "{json}");
+        assert!(!json.contains("acknowledged"), "{json}");
+    }
+
+    #[test]
+    fn qec_validate_uses_shared_schema_fixtures() {
+        let valid = include_str!("../../../tests/fixtures/qec/valid_experiment.json");
+        let json = handle_request(&format!("op=qec_validate\n@@label spec\n{valid}"));
+        assert!(json.contains("\"valid\":true"), "{json}");
+        let invalid = include_str!("../../../tests/fixtures/qec/invalid_missing_seed.json");
+        let json = handle_request(&format!("op=qec_validate\n@@label spec\n{invalid}"));
+        assert!(json.contains("\"valid\":false"), "{json}");
+        assert!(json.contains("missing_field"), "{json}");
     }
 
     #[test]

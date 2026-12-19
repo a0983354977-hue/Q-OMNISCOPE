@@ -21,4 +21,10 @@ z3-solver>=5.0
 
 ## v0.5 engines
 gudhi>=3.10  # persistent homology (Engine 07)
+
+## QEC engine (verified versions)
+stim==1.16.0
+pymatching==2.4.0
+sinter==1.16.0
+numpy==2.5.5
 # Lean 4 toolchain: .tools/lean-*/bin/lean.exe (Engine 06, not pip)

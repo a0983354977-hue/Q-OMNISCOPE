@@ -41,6 +41,27 @@ pub fn get_latest_run() -> Result<Option<Value>, String> {
     read_run_report(&path)
 }
 
+fn latest_qec_report_path() -> Result<PathBuf, String> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|profile| PathBuf::from(profile).join("AppData").join("Local"))
+        })
+        .ok_or_else(|| "could not determine the current user's local app data directory".to_string())?;
+    Ok(local_app_data.join("Q-OMNISCOPE").join("latest-qec-report.json"))
+}
+
+/// Read the most recent real QEC experiment report written by the QEC pipeline.
+///
+/// Returns `Ok(None)` when no report exists; the UI shows an empty state with
+/// the reason instead of any default or mock numbers.
+#[tauri::command]
+pub fn get_latest_qec_report() -> Result<Option<Value>, String> {
+    let path = latest_qec_report_path()?;
+    read_run_report(&path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::read_run_report;
@@ -58,6 +79,16 @@ mod tests {
     fn missing_report_is_not_an_error() {
         let path = test_file();
         assert!(read_run_report(&path).expect("missing report").is_none());
+    }
+
+    #[test]
+    fn reads_latest_qec_report_json() {
+        let path = test_file();
+        fs::write(&path, r#"{"status":"COMPLETED","source_type":"REAL_SIMULATION"}"#)
+            .expect("write fixture");
+        let result = read_run_report(&path).expect("parse report").expect("report");
+        assert_eq!(result["source_type"], "REAL_SIMULATION");
+        fs::remove_file(path).expect("remove fixture");
     }
 
     #[test]

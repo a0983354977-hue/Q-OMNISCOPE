@@ -4,10 +4,22 @@
 
 Q-OMNISCOPE is a quantum-circuit optimization prototype that accepts OpenQASM 2.0 circuits and a limited OpenQASM 3 subset, combining Python quantum/scientific tooling, Rust core modules, a Nim CLI, Lean 4 proofs, and a Tauri/React visualization shell. OpenQASM 3 symbolic parameters and dynamic control flow are preserved, but this does not prove whole-circuit equivalence. This repository contains components at different stages of development; it is not a product validated for execution on physical quantum hardware.
 
-> **Please note:** Terminal optimization results now flow into Studio, but Tauri core-computation commands still use a mock bridge; Studio does not submit circuits directly to the Rust core. There is no live data source for QEC decoding, surface-code scheduling, or hardware telemetry, so those values are shown as unavailable. Component versions are not aligned: the Rust workspace and Studio declare `0.9.0`, while the Python package and Nim CLI source declare `0.6.0`.
+> **Please note:** Terminal optimization results flow into Studio; QEC experiment reports are produced by a real Stim / PyMatching / Sinter pipeline and displayed in Studio from `latest-qec-report.json`. The Tauri Rust core IPC bridge does not bundle the core library yet; calls return an explicit UNAVAILABLE error instead of mock values. Stim/Sinter are stabilizer circuit simulators; results are not quantum hardware measurements. Component versions are not aligned: the Rust workspace and Studio declare `0.9.0`, while the Python package and Nim CLI source declare `0.6.0`.
+
+## What changed in this update: real QEC integration with Stim / PyMatching / Sinter
+
+This update adds a real quantum error correction (QEC) simulation pipeline and removes fake results and mock responses:
+
+- **New `qomni/qec/` real pipeline**: builds repeated syndrome-extraction circuits with Stim and samples them, generates and validates the DEM, decodes with PyMatching, runs batched sampling and resume with Sinter, computes Wilson intervals and the rule-of-three bound, and writes evidence artifacts such as `checksums.json` and `dependency_versions.json`.
+- **New CLI**: `qomni qec run`, `validate`, `resume`, and `verify-evidence`. `report.json` distinguishes `REAL_SIMULATION`, `REAL_HARDWARE`, `HEURISTIC`, `MOCK`, and `UNAVAILABLE`; Stim/Sinter are simulators and results are not claimed to be quantum hardware measurements.
+- **Shared Python / Rust contract**: adds `schemas/qec_experiment.schema.json`, Rust `spec.rs`, golden fixtures in `tests/fixtures/qec/`, and a `qec_validate` op in `qomni-bridge`.
+- **Removed fake data**: Rust `MwpmDecoder` is renamed to `GreedyDecoder` and marked as heuristic; `z3_engine.solve_with_noise` now explicitly returns `unsupported`; all `mock_response` code in Tauri `engine_bridge.rs` is removed and returns `UNAVAILABLE`; cluster and hardware ops in `qomni-bridge` and the Nim CLI return explicit unavailable errors.
+- **Studio reads real reports**: adds the `get_latest_qec_report` command; the QEC panel shows experiment parameters, statistics, decoder results, stages, artifacts, and dependency versions from the real `latest-qec-report.json`. It shows an empty state without a report and does not present non-formal sources as formal results.
+- **New documents**: `PHASE0_AUDIT.md` (status audit and mock inventory) and `PHASE_COMPLETION_REPORT.md` (changed files, test results, and limits).
 
 ## Contents
 
+- [What changed in this update: real QEC integration with Stim / PyMatching / Sinter](#what-changed-in-this-update-real-qec-integration-with-stim--pymatching--sinter)
 - [Features and data flow](#features-and-data-flow)
 - [Repository layout](#repository-layout)
 - [Requirements](#requirements)
@@ -47,13 +59,15 @@ flowchart LR
     K[Tauri / React Studio<br/>CLI report + unavailable live-data panels] -. separate UI .-> L[Four visualization panels]
 ```
 
-Studio is a separate demonstration interface; there is currently no data connection from Studio to the Python/Rust pipeline.
+Studio reads the latest CLI optimization report and the latest QEC experiment report from local JSON files written by the Python pipeline; Studio does not submit circuits directly to the Python/Rust pipeline.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `qomni/` | Python unified IR, optimization pipeline, candidate management, and engine integration |
+| `qomni/qec/` | Real QEC pipeline: experiment specification, Stim, DEM, PyMatching, Sinter, statistics, and evidence artifacts |
+| `schemas/` | Shared Python / Rust QEC Experiment Specification JSON schema |
 | `qomni/engines/` | Adapters for PyZX, Quartz, Qiskit, MQT QCEC, Z3, Lean, GUDHI, and EqSat |
 | `qomni/lean/` | Lean 4 gate identities |
 | `qomni-core/` | Rust workspace: parser, cost, scheduler, EqSat, verifier, bridge, CLI, gRPC, partitioner, cluster, FTQC, runtime, lattice, dynamic, and QEC crates |
@@ -89,7 +103,7 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` includes PyZX and integrations such as Qiskit, MQT QCEC, NumPy, Z3 solver, and GUDHI. Quartz's built-in rule search does not require an external Quartz binary. If you have a compatible Quartz executable, set `QUARTZ_BIN`; the executable must accept three arguments: input QASM, output QASM, and objective name.
+`requirements.txt` includes PyZX and integrations such as Qiskit, MQT QCEC, NumPy, Z3 solver, and GUDHI, and pins the QEC engine versions: `stim==1.16.0`, `pymatching==2.4.0`, `sinter==1.16.0`, `numpy==2.5.5`. Quartz's built-in rule search does not require an external Quartz binary. If you have a compatible Quartz executable, set `QUARTZ_BIN`; the executable must accept three arguments: input QASM, output QASM, and objective name.
 
 ```powershell
 $env:QUARTZ_BIN = "C:\path\to\quartz-wrapper.exe"
@@ -161,6 +175,17 @@ python -m qomni optimize samples\clifford_t.qasm `
   --json --out-dir out\optimized
 ```
 
+### QEC experiment commands
+
+```powershell
+python -m qomni qec run --basis z --distance 3 --rounds 3 --p 0.005 --shots 1000 --batch-size 64 --workers 2 --seed 7 --out-dir out\qec\d3r3 --latest-report "%LOCALAPPDATA%\Q-OMNISCOPE\latest-qec-report.json" --json
+python -m qomni qec validate --spec experiment.json
+python -m qomni qec resume --experiment-dir out\qec\d3r3
+python -m qomni qec verify-evidence --experiment-dir out\qec\d3r3
+```
+
+Each run writes `experiment.json`, `configuration.json`, `circuit.stim`, `circuit.dem`, `sampling.csv`, `sinter_resume.csv`, `report.json`, `execution.log`, `dependency_versions.json`, and `checksums.json` to `--out-dir`. `--stop-after-shots` marks the experiment `INCOMPLETE`, and `resume` continues it. Zero errors use a rule-of-three upper bound; non-zero errors use a Wilson interval.
+
 ### `optimize` options
 
 | Option | Description |
@@ -205,7 +230,7 @@ npm run tauri -- build
 
 Studio's interface is in Traditional Chinese. It displays the CLI pipeline's circuit metrics, ranked candidates, QCEC verification, and the latest terminal summary. Click a candidate card to highlight it; new CLI runs appear automatically.
 
-Lattice-surgery schedules, decoder metrics, and live hardware telemetry are not present in the CLI report, so Studio shows them as unavailable rather than inventing values. Other Tauri core IPC commands still return mock responses.
+Studio's "量子錯誤修正實驗報告 (QEC)" panel reads `latest-qec-report.json` (written by `qomni qec run --latest-report`) and shows Experiment ID, Backend, Source Type, Code Distance, Rounds, Noise Model, Actual Shots, Logical Errors, Logical Error Rate, Confidence Interval, Decoder, Completion Status, Artifact Location, and Failure Reason. Without a report it shows an empty state; results whose source is not `REAL_SIMULATION` / `REAL_HARDWARE` are not shown as formal results. Other Tauri Rust core IPC commands return `UNAVAILABLE` until the core library is bundled and do not return mock responses.
 
 ## Rust core, Nim CLI, and Lean
 
@@ -270,7 +295,7 @@ The current file covers a subset of gate identities represented with Gaussian in
 - **OpenQASM 3 reports partial completion:** The supported subset includes constants, floating-point `input`, the indexed `qubit[N] q` register, range `for` loops, measurements, and `if` blocks. Loops are unrolled; numeric unitary islands are adopted only after QCEC proves them equivalent. Symbolic parameters and measurement/control-flow blocks are preserved but excluded from the whole-circuit proof; `partial` must not be treated as fully verified.
 - **An engine is skipped or fails:** Check its Python package, Lean/Nim/Rust toolchain, or `QUARTZ_BIN`; inspect the `stages` in the JSON report and do not count a skipped stage as a pass.
 - **Nim `core` cannot load the library:** Build the Rust core from `qomni-core/`, then place the library in a searched location or configure `QOMNI_CORE_LIB`.
-- **Studio values look live:** Circuit metrics, candidate rankings, QCEC results, and the terminal summary come from the latest CLI report. Decoder, lattice-surgery, and hardware telemetry have no live data source. Other Tauri engine bridge commands still return mock responses and do not call the real Rust core.
+- **Studio values look live:** Circuit metrics, candidate rankings, QCEC results, and the terminal summary come from the latest CLI report. The QEC panel comes from `latest-qec-report.json`, generated by the real Stim / PyMatching / Sinter pipeline. Lattice-surgery schedules and live hardware telemetry have no live data source. Other Tauri engine bridge commands return `UNAVAILABLE` and do not call the real Rust core.
 - **Version and license metadata:** Component versions are currently inconsistent. The Rust workspace metadata declares MIT, but there is no root `LICENSE` text file. Maintainers should confirm and align release version and license files before publishing.
 - **Platform support:** Validation in this workspace was performed on Windows; other platforms need their own builds and tests.
 
