@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from . import symbolic as _symbolic
 from .engines import pyzx_engine, qcec_engine
 from .ir import (
     ARITY,
@@ -107,25 +108,41 @@ def _gate_operation(stmt: str, values: dict[str, float | int],
     if len(expressions) != len(keys):
         if expressions or keys:
             raise QasmError(f"gate {source_name} expects parameters {keys}")
+
+    # Build an expression tree per parameter. Symbols stay symbolic; a numeric
+    # value is only produced when every symbol is bound. The old behaviour --
+    # collapsing the whole statement to raw text -- threw away the gate's
+    # wires, so nothing downstream could analyse it.
     try:
-        params = {key: _number(expr, values) for key, expr in zip(keys, expressions)}
-    except QasmError as exc:
-        names = set(_IDENT_RE.findall(" ".join(expressions)))
-        if not names or not names.issubset(symbols | set(values)):
-            raise
-        symbolic_params = ", ".join(
-            _replace_names(expr, values) for expr in expressions)
-        symbolic_args = ", ".join(
-            f"q[{q}]" for q in qubits)
-        line = f"{source_name}({symbolic_params}) {symbolic_args};"
-        return {"kind": "raw", "text": line, "symbolic": True}
+        exprs = {key: _symbolic.parse(expr, env=values)
+                 for key, expr in zip(keys, expressions)}
+        bound = {key: expr.evaluate(values) for key, expr in exprs.items()}
+        concrete = True
+    except _symbolic.UnboundSymbol:
+        exprs = {key: _symbolic.parse(expr, env=values)
+                 for key, expr in zip(keys, expressions)}
+        bound, concrete = {}, False
+    except _symbolic.SymbolicError as exc:
+        raise QasmError(f"unsupported parameter in {source_name}: {exc}") from exc
 
     controls_count = CONTROLLED.get(name, 0)
-    return {
+    operation: dict[str, Any] = {
         "kind": "gate",
         "gate": Gate(name, qubits[controls_count:], qubits[:controls_count],
-                     params=params),
+                     params=bound),
     }
+    if not concrete:
+        # The gate stays a real gate. Its symbolic parameters travel alongside
+        # so a consumer that cannot handle them fails loudly instead of
+        # treating the absent numbers as zero.
+        operation["symbolic"] = True
+        operation["symbolic_params"] = {
+            key: expr.render() for key, expr in exprs.items()}
+        operation["free_symbols"] = sorted(
+            frozenset().union(*(e.free_symbols for e in exprs.values()))
+            if exprs else frozenset())
+        operation["source_gate"] = source_name
+    return operation
 
 
 def _expand_statements(statements: list[str], values: dict[str, float | int],
@@ -275,7 +292,11 @@ def _optimize_static_islands(operations: list[dict[str, Any]], n_qubits: int,
         segment.clear()
 
     for operation in operations:
-        if operation["kind"] == "gate":
+        # A symbolic gate stays a gate in the output, but it is a proof
+        # boundary: its parameter is not a number, so it must never enter a
+        # ZX reduction (which would silently read it as 0.0). Flushing the
+        # segment here keeps the symbolic region out of the static proof.
+        if operation["kind"] == "gate" and not operation.get("symbolic"):
             segment.append(operation["gate"])
         else:
             flush()
@@ -287,7 +308,15 @@ def _optimize_static_islands(operations: list[dict[str, Any]], n_qubits: int,
 def _serialize(declarations: list[str], operations: list[dict[str, Any]]) -> str:
     lines = declarations[:]
     for operation in operations:
-        if operation["kind"] == "gate":
+        if operation["kind"] == "gate" and operation.get("symbolic"):
+            # Re-emit the symbolic parameters verbatim: the gate carries no
+            # numeric params, so the standard exporter would write defaults.
+            gate = operation["gate"]
+            name = operation.get("source_gate", gate.name)
+            params = _symbolic.render_params(operation["symbolic_params"])
+            args = ", ".join(f"q[{q}]" for q in gate.wires)
+            lines.append(f"{name}({params}) {args};")
+        elif operation["kind"] == "gate":
             for gate in _expand_for_qasm(operation["gate"]):
                 lines.append(_gate_to_qasm_line(gate))
         else:
@@ -357,7 +386,7 @@ def run_pipeline(input_path: str, *, out_dir: str | None = None,
 
     changed_gate_count = sum(
         1 for operation in optimized
-        if operation["kind"] == "gate" or operation.get("symbolic"))
+        if operation["kind"] == "gate")
     changed_gate_count += sum(operation.get("gate_count", 0) for operation in optimized)
     partial_reason = (
         "OpenQASM 3 symbolic parameters and dynamic measurement/control flow "
@@ -387,7 +416,25 @@ def run_pipeline(input_path: str, *, out_dir: str | None = None,
             "gate_reduction_pct": round(
                 (1 - changed_gate_count / original_gate_count) * 100, 2)
                 if original_gate_count else 0.0,
+            # QASM 3 circuits may be symbolic or dynamic, so these are not
+            # always measurable. They are present and explicit rather than
+            # missing, so the report shape stays stable across both pipelines.
+            "t_count_before": None,
+            "t_count_after": None,
+            "depth_before": None,
+            "depth_after": None,
+            "two_qubit_before": None,
+            "two_qubit_after": None,
+            "unavailable": ["t_count", "depth", "two_qubit"],
+            "unavailable_reason": (
+                "symbolic parameters and dynamic control flow are not "
+                "measured by this pipeline"),
         },
+        # QASM 3 keeps its own status vocabulary; the Phase 1 tri-state is
+        # present so consumers do not have to branch on which pipeline ran.
+        "optimization_status": "completed",
+        "verification_status": "unverified",
+        "candidate_acceptance": "accepted",
         "artifacts": artifacts,
     }
     if output_path:

@@ -7,10 +7,18 @@ every wire and parameter.
 
 Phase convention: PyZX's ZPhase is exactly u1(theta) = diag(1, e^{i theta})
 and XPhase is exactly rx(theta); S/T are exact. A ZX graph rewrite is only
-defined up to a global scalar, so the extracted circuit carries an unknown
-global phase by construction. The IR records that in meta["phase_loose"];
-QCEC reports such results as `equivalent_up_to_global_phase`, which is the
-physically meaningful verdict.
+defined up to a global scalar, so the extracted circuit carries an *unknown*
+global phase by construction.
+
+The IR records that honestly rather than approximately:
+  * `meta["phase_loose"] = True`  -- a phase may differ
+  * `meta["phase_scope"] = "unknown_offset"` -- no numeric value is claimed,
+    because PyZX does not report the scalar it dropped. Writing a guessed
+    number into `global_phase` would be worse than recording its absence.
+
+QCEC then reports `equivalent_up_to_global_phase`, which `phase.py` maps onto
+the `equivalent_up_to_global_phase` relation. A reduction is never reported
+as exact equality unless exact phases were tracked.
 """
 
 from __future__ import annotations
@@ -253,6 +261,9 @@ def reduce_unitary(ir: CircuitIR) -> CircuitIR:
     out.num_qubits = ir.num_qubits
     out.meta["engine"] = "pyzx.full_reduce"
     out.meta["phase_loose"] = True
+    # PyZX drops an unknown scalar; do not invent a number for it.
+    out.meta["phase_scope"] = "unknown_offset"
+    out.meta["input_global_phase"] = float(ir.global_phase)
     out.meta["input_gates"] = unitary.gate_count()
     if perm_used:
         out.meta["perm_warning"] = (

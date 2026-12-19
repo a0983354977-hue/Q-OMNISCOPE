@@ -21,6 +21,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
+from . import identity
 from .ir import CircuitIR, ir_stats
 
 # (gates, t_count, depth, swaps)
@@ -41,7 +42,8 @@ class Candidate:
     ir: CircuitIR
     cost: float
     stats: dict[str, Any]
-    fingerprint: str
+    fingerprint: str                    # semantic key: the dedup identity
+    structural: str = ""                # exact representation hash (audit)
 
     def brief(self) -> dict[str, Any]:
         return {
@@ -55,24 +57,32 @@ class Candidate:
             "swaps": self.stats["swaps"],
             "nonlocal": self.stats.get("nonlocal", 0),
             "routing": self.stats.get("routing", 0),
+            # `fingerprint` is the semantic key used to merge candidates;
+            # `structural` distinguishes representations that share a key.
+            # Neither is an equivalence proof.
             "fingerprint": self.fingerprint[:12],
+            "structural": self.structural[:12],
+            "identity_scope": "dedup_heuristic_only",
         }
 
 
 def fingerprint(ir: CircuitIR) -> str:
-    """Structural hash over the canonical gate sequence.
+    """Semantic key of a circuit (dedup identity).
 
-    Parameters are quantised to 1e-9 so that the same circuit produced by
-    two engines (which round phases differently in the last bits) hashes
-    identically; anything above that tolerance is a different circuit.
+    Delegates to `identity.semantic_key`: global phase is folded away and
+    parameters are quantised, so two engines that express the same operator
+    differently land in one class and only the cheaper one survives.
+
+    This is a *structural identity* for deduplication, not an equivalence
+    proof. Use `identity.structural_hash` for byte-exact auditing and the
+    verifier for equivalence.
     """
-    h = hashlib.sha1()
-    h.update(f"{ir.num_qubits}/{ir.num_clbits}".encode())
-    for g in ir.gates:
-        params = ",".join(f"{k}={g.params[k]:.9g}" for k in sorted(g.params))
-        h.update(f"|{g.name}{tuple(g.controls)}{tuple(g.qubits)}"
-                 f"{tuple(g.clbits)}({params})".encode())
-    return h.hexdigest()
+    return identity.semantic_key(ir)
+
+
+def structural_fingerprint(ir: CircuitIR) -> str:
+    """Exact representation hash, for auditing what dedup merged."""
+    return identity.structural_hash(ir)
 
 
 def score(ir: CircuitIR, objective: str = "balanced",
@@ -103,16 +113,23 @@ def collect(proposals: Sequence[tuple[str, str, CircuitIR]], objective: str,
             edges: Iterable[tuple[int, int]] | None = None) -> list[Candidate]:
     """Score, dedup and rank engine proposals. Best first.
 
-    `proposals` is a sequence of (label, engine, circuit).
+    Deduplication merges by *semantic* key: two engines that express the same
+    operator differently are one class, and only the cheaper realisation is
+    kept. The merged class still records every representation's structural
+    hash, so the report can show what was folded together.
     """
     by_hash: dict[str, Candidate] = {}
+    merged: dict[str, list[str]] = {}
     for label, engine, ir in proposals:
-        fp = fingerprint(ir)
+        key = fingerprint(ir)
+        struct = structural_fingerprint(ir)
         scored = score(ir, objective, edges)
-        cand = Candidate(label, engine, ir, scored["cost"], scored, fp)
-        prev = by_hash.get(fp)
+        cand = Candidate(label, engine, ir, scored["cost"], scored, key,
+                         structural=struct)
+        merged.setdefault(key, []).append(struct)
+        prev = by_hash.get(key)
         if prev is None or cand.cost < prev.cost:
-            by_hash[fp] = cand
+            by_hash[key] = cand
     # Same key order as the Rust scheduler: equal cost is decided by the
     # estimated SWAP distance over the coupling graph, never by engine order.
     return sorted(by_hash.values(),

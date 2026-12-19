@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .. import phase as _phase
 from ..ir import CircuitIR, Gate
 from .qiskit_engine import _HAS_QISKIT, ir_to_qiskit
 
@@ -30,6 +31,56 @@ except Exception:
 
 def available() -> bool:
     return _HAS_QCEC
+
+
+# ---------------------------------------------------------------------------
+# Verdict contract
+# ---------------------------------------------------------------------------
+#
+# `status` says what the verifier concluded; `reason_code` says why. They are
+# independent: ``skipped`` covers three very different situations, and only
+# ``verified`` is ever a proof. Nothing here changes the mathematical behaviour
+# of the verifier -- it only makes the result legible to the pipeline.
+
+STATUS_REASON: dict[str, str] = {
+    "verified": "proof_success",
+    "not_equivalent": "counterexample_found",
+    "unknown": "inconclusive",
+    "timeout": "time_limit",
+    "error": "verifier_error",
+}
+
+SKIP_REASONS = ("disabled", "missing_dependency", "not_applicable")
+
+
+def verdict(status: str, *, reason_code: str | None = None,
+            method: str = "mqt-qcec", **extra: Any) -> dict[str, Any]:
+    """Build a uniform verdict record.
+
+    `verified` is False for every status except ``verified``; `equivalent`
+    is a tri-state where ``None`` means "insufficient evidence", never
+    "false". Downstream code must test `status`, not truthiness.
+    """
+    if reason_code is None:
+        reason_code = STATUS_REASON.get(status, "unknown")
+    record: dict[str, Any] = {
+        "status": status,
+        "reason_code": reason_code,
+        "verified": status == "verified",
+        "equivalent": (True if status == "verified"
+                       else False if status == "not_equivalent"
+                       else None),
+        "engine": method,
+        "method": method,
+    }
+    record.update(extra)
+    return record
+
+
+def not_requested(*, method: str = "mqt-qcec") -> dict[str, Any]:
+    """The user switched verification off (--no-verify)."""
+    return verdict("skipped", reason_code="disabled", method=method,
+                   detail="--no-verify")
 
 
 def _with_full_measurements(ir: CircuitIR) -> CircuitIR:
@@ -150,13 +201,9 @@ def _verify_segmented(before: CircuitIR, after: CircuitIR,
     """Segment-wise QCEC proof for dynamic circuits. None if inapplicable."""
     wb, wa = _walls(before), _walls(after)
     if wb != wa:
-        return {
-            "status": "not_equivalent",
-            "method": "mqt-qcec",
-            "mode": "segmented",
-            "detail": f"{before.name} vs {after.name}",
-            "reason": "classical side-effect sequence differs",
-        }
+        return verdict("not_equivalent", mode="segmented",
+                       detail=f"{before.name} vs {after.name}",
+                       reason="classical side-effect sequence differs")
     segs_b, segs_a = _unitary_segments(before), _unitary_segments(after)
     if len(segs_b) != len(segs_a):
         return None  # wall positions differ structurally; shouldn't happen
@@ -167,32 +214,22 @@ def _verify_segmented(before: CircuitIR, after: CircuitIR,
                        name=f"{before.name}#seg{i}", gates=list(sb))
         ua = CircuitIR(num_qubits=n_qubits, num_clbits=0,
                        name=f"{after.name}#seg{i}", gates=list(sa))
-        verdict = _verify_unitaries(ub, ua, timeout_s=timeout_s)
-        if verdict is None:
+        seg = _verify_unitaries(ub, ua, timeout_s=timeout_s)
+        if seg is None:
             return None
-        if verdict["status"] == "not_equivalent":
-            return {
-                "status": "not_equivalent",
-                "method": "mqt-qcec",
-                "mode": "segmented",
-                "detail": f"{before.name} vs {after.name}",
-                "reason": f"unitary segment {i} differs",
-            }
-        if verdict["status"] != "verified":
-            return {
-                "status": "unknown",
-                "method": "mqt-qcec",
-                "mode": "segmented",
-                "detail": f"{before.name} vs {after.name}",
-                "reason": f"segment {i}: {verdict['status']}",
-            }
-    return {
-        "status": "verified",
-        "method": "mqt-qcec",
-        "mode": "segmented",
-        "detail": f"{before.name} vs {after.name}",
-        "segments": len(segs_b) - 1,
-    }
+        if seg["status"] == "not_equivalent":
+            return verdict("not_equivalent", mode="segmented",
+                           detail=f"{before.name} vs {after.name}",
+                           reason=f"unitary segment {i} differs")
+        if seg["status"] != "verified":
+            # A segment we could not prove is *not* proof of anything: the
+            # whole-circuit claim stays unverified.
+            return verdict("unknown", mode="segmented",
+                           detail=f"{before.name} vs {after.name}",
+                           reason=f"segment {i}: {seg['status']}")
+    return verdict("verified", mode="segmented",
+                   detail=f"{before.name} vs {after.name}",
+                   segments=len(segs_b) - 1)
 
 
 def _cfg_kwargs(before: CircuitIR, after: CircuitIR) -> dict[str, Any]:
@@ -216,27 +253,35 @@ def verify_equivalent(before: CircuitIR, after: CircuitIR,
     variant produced by the compile stage (needed for QCEC to infer
     the transpiler's output qubit permutation).
 
-    Returns {"status": "verified"|"not_equivalent"|"unknown"|"skipped"
-             |"error", "method": "mqt-qcec", "detail": ...}
+    Returns a verdict record from `verdict()`:
+        status      : verified | not_equivalent | unknown | timeout | error
+                      | skipped       (skipped keeps its legacy status name
+                                     so callers that only look at `status`
+                                     keep working; the three flavours are
+                                     separated by `reason_code`)
+        reason_code : proof_success | counterexample_found | inconclusive
+                      | time_limit | verifier_error | disabled
+                      | missing_dependency | not_applicable
+        verified    : True only for the proof case
+        equivalent  : True / False / None (None = no evidence either way)
+
+    It never upgrades partial information to a proof.
     """
     if not available():
-        return {
-            "status": "skipped",
-            "method": "mqt-qcec",
-            "detail": "mqt.qcec not installed (pip install mqt-qcec)",
-        }
+        return verdict("skipped", reason_code="missing_dependency",
+                       detail="mqt.qcec not installed (pip install mqt-qcec)")
 
     if _unitary_pairs(before, after):
-        verdict = _verify_unitaries(before, after, timeout_s=timeout_s)
-        if verdict is not None:
-            return verdict
+        unit = _verify_unitaries(before, after, timeout_s=timeout_s)
+        if unit is not None:
+            return unit
 
     # Dynamic circuits (interleaved measurements / resets): prove
     # segment-wise instead of asking QCEC to transform the whole thing.
     if _is_dynamic(before) or _is_dynamic(after):
-        verdict = _verify_segmented(before, after, timeout_s=timeout_s)
-        if verdict is not None:
-            return verdict
+        seg = _verify_segmented(before, after, timeout_s=timeout_s)
+        if seg is not None:
+            return seg
         # fall through to the QCEC dynamic path as a last resort
 
     trailing = before.measurements_are_trailing() and after.measurements_are_trailing()
@@ -279,11 +324,7 @@ def verify_equivalent(before: CircuitIR, after: CircuitIR,
                 result = fn(str(pa), str(pb), **kwargs)
             return _verdict(result, before, after)
         except Exception as exc:  # noqa: BLE001
-            return {
-                "status": "error",
-                "method": "mqt-qcec",
-                "detail": str(exc),
-            }
+            return verdict("error", detail=str(exc))
 
 
 def _run_qcec(circ_a, circ_b, before: CircuitIR, after: CircuitIR,
@@ -298,11 +339,13 @@ def _run_qcec(circ_a, circ_b, before: CircuitIR, after: CircuitIR,
             result = qcec.verify(circ_a, circ_b, **(kwargs or {}))
         return _verdict(result, before, after)
     except Exception as exc:  # noqa: BLE001
-        return {
-            "status": "error",
-            "method": "mqt-qcec",
-            "detail": str(exc),
-        }
+        # QCEC raises on some resource-limit paths; a wall-clock deadline is a
+        # timeout, not a verifier defect, and must not be reported as `error`.
+        name = type(exc).__name__.lower()
+        text = str(exc).lower()
+        if "timeout" in name or "time" in name or "timeout" in text:
+            return verdict("timeout", detail=str(exc))
+        return verdict("error", detail=str(exc))
 
 
 def _checker_verdicts(result: Any) -> list[dict[str, Any]]:
@@ -319,11 +362,11 @@ def _verdict(result: Any, before: CircuitIR, after: CircuitIR,
              mode: str = "measurement") -> dict[str, Any]:
     equiv = getattr(result, "equivalence", None)
     eq_name = getattr(equiv, "name", str(equiv))
-    verified = {"equivalent", "equivalent_up_to_phase",
-                "equivalent_up_to_global_phase", "probably_equivalent"}
+    proved = {"equivalent", "equivalent_up_to_phase",
+              "equivalent_up_to_global_phase"}
     resolved_by = None
 
-    if eq_name in verified:
+    if eq_name in proved:
         status = "verified"
     elif eq_name == "not_equivalent":
         status = "not_equivalent"
@@ -340,16 +383,34 @@ def _verdict(result: Any, before: CircuitIR, after: CircuitIR,
                 str(d) for d in decisive)
         else:
             status = "unknown"
-    else:  # probably_not_equivalent: evidence, not proof
+    elif eq_name == "probably_equivalent":
+        # Sampling agreement is evidence, not a proof: it must never be
+        # reported as verified.
+        status = "unknown"
+    else:  # probably_not_equivalent and anything unknown
         status = "unknown"
 
-    verdict = {
-        "status": status,
-        "method": "mqt-qcec",
-        "mode": mode,
-        "detail": f"{before.name} vs {after.name}",
-        "equivalence": eq_name,
-    }
+    out = verdict(status, mode=mode,
+                  detail=f"{before.name} vs {after.name}",
+                  equivalence=eq_name)
     if resolved_by:
-        verdict["resolved_by"] = resolved_by
-    return verdict
+        out["resolved_by"] = resolved_by
+
+    # Record *which* equality was proved, and downgrade an exact-equality
+    # claim when the two circuits declare conflicting global phases. QCEC
+    # checks the operator up to global phase; a `verified` verdict alone
+    # must not be read as "the declared phase is preserved".
+    relation = _phase.classify_equivalence(eq_name)
+    if status == "verified":
+        reconciled = _phase.reconcile(
+            relation,
+            getattr(before, "global_phase", 0.0),
+            getattr(after, "global_phase", 0.0))
+        out["equivalence_relation"] = reconciled["relation"]
+        if reconciled.get("downgraded_from"):
+            out["phase_delta"] = reconciled.get("phase_delta")
+            out["downgraded_from"] = reconciled["downgraded_from"]
+            out["note"] = ("both operators match up to a global phase, but the "
+                           "declared global phases differ; the result is not "
+                           "exact equality")
+    return out

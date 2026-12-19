@@ -379,8 +379,9 @@ class CircuitIR:
                  f"qreg q[{max(self.num_qubits, 1)}];"]
         if self.num_clbits:
             lines.append(f"creg c[{self.num_clbits}];")
-        if abs(self.global_phase) > 1e-12:
-            lines.append(f"// global_phase ignored by OpenQASM 2: {self.global_phase!r}")
+        phase_note = _export_phase_note(self)
+        if phase_note:
+            lines.append(phase_note)
         if dropped_phase:
             lines.append("// note: sx/sxdg exported as u2, equal up to a global phase")
         lines.extend(body)
@@ -400,6 +401,12 @@ _QASM_READY = frozenset({
     "cx", "cz", "cy", "ch", "swap", "cu1", "crx", "cry", "crz", "cu3",
     "cp", "ccx", "cswap", "measure", "reset", "barrier",
 })
+
+
+def _export_phase_note(ir: "CircuitIR") -> str | None:
+    """Comment recording the global phase an OpenQASM 2 export drops."""
+    from . import phase as _phase
+    return _phase.export_phase_note(ir)
 
 
 def _expand_for_qasm(g: Gate) -> list[Gate]:

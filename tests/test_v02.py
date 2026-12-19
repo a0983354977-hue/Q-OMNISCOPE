@@ -623,14 +623,20 @@ class Verification(unittest.TestCase):
 
 class Pipeline(unittest.TestCase):
     def test_no_gate_regression_on_corpus(self):
+        # Without verification there is no proof, so the input circuit must be
+        # the reported answer: a cheap unproved rewrite is never accepted.
         for name in ("bell", "redundant", "chaos", "clifford_t", "extreme"):
             report = run_pipeline(str(SAMPLES / f"{name}.qasm"), verify=False)
             self.assertEqual(report["status"], "ok", msg=name)
+            self.assertEqual(report["verification_status"], "not_requested", msg=name)
+            self.assertEqual(report["candidate_acceptance"], "fallback_original",
+                             msg=name)
+            self.assertEqual(report["selected"], "input", msg=name)
             m = report["metrics"]
-            self.assertLessEqual(m["gates_after"], m["gates_before"], msg=name)
-            self.assertLessEqual(m["t_count_after"], m["t_count_before"], msg=name)
+            self.assertEqual(m["gates_after"], m["gates_before"], msg=name)
+            self.assertEqual(m["t_count_after"], m["t_count_before"], msg=name)
             self.assertIn("selected", report)
-            self.assertEqual(report["candidates"][0]["label"], report["selected"])
+            self.assertIn("candidates", report)
 
     def test_end_to_end_verification(self):
         if not qcec_engine.available():

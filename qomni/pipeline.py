@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import __version__, candidate_manager, rust_core
+from . import __version__, candidate_manager, ir_validator, rust_core
 from .engines import (eqsat_engine, lean_engine, pyzx_engine, qcec_engine,
                       qiskit_engine, quartz_engine, topology_engine, z3_engine)
 from .ir import ir_stats, load_qasm_file
@@ -252,6 +252,24 @@ def run_pipeline(
         return _report(input_path, stages, None, artifacts, "load_failed",
                        objective=objective)
 
+    # The front end already rejects malformed input, but engines are a second
+    # source of IR. Validate the parsed circuit so a parser gap surfaces here
+    # rather than inside a rewrite.
+    input_validation = ir_validator.validate(ir)
+    rec["ir_validation"] = input_validation.summary()
+    if not input_validation.ok:
+        stages.append(_rec("validate", "error",
+                           detail="; ".join(d.message
+                                            for d in input_validation.errors)))
+        report = _report(input_path, stages, None, artifacts, "invalid_ir",
+                         objective=objective)
+        report["ir_validation"] = input_validation.to_dict()
+        return report
+    if input_validation.warnings:
+        stages.append(_rec("validate", "ok",
+                           detail=f"{len(input_validation.warnings)} warning(s)",
+                           validation=input_validation.to_dict()))
+
     original = ir
     original_stats = ir_stats(ir)
     artifacts["input_ir"] = _dump_json(ir.to_dict(), out_dir, "01_input.ir.json")
@@ -271,6 +289,12 @@ def run_pipeline(
         {"objective": objective,
          "weights": candidate_manager.WEIGHTS[objective],
          "core": core,
+         # Candidates are merged by semantic key; the structural hash is kept
+         # so a reviewer can see which representations were folded together.
+         "dedup": "semantic_key",
+         "identity_scope": "dedup_heuristic_only",
+         "proposed": len(proposals),
+         "kept": len(pool),
          "pool": [c.brief() for c in pool]}, out_dir, "02_candidates.json")
 
     if not pool:
@@ -309,11 +333,19 @@ def run_pipeline(
         artifacts["selected_qasm_error"] = str(exc)
 
     # ---- 4/5. COMPILE + VERIFY (winner first, real fallback chain) -----
-    verification: dict[str, Any] = {"status": "skipped", "method": "mqt-qcec",
-                                    "detail": "--no-verify"}
+    #
+    # Three independent outcomes are tracked from here on:
+    #   optimization_status  did the optimizer produce a usable circuit?
+    #   verification_status  was equivalence actually proved?
+    #   candidate_acceptance which circuit is the reported answer?
+    # They must never be collapsed into one field: an optimizer that finishes
+    # is not a proof, and a missing verifier is not a pass.
+    verification: dict[str, Any] = qcec_engine.not_requested()
     attempts: list[dict[str, Any]] = []
     final_ir = chosen.ir
     final_candidate = chosen
+    acceptance = "rejected"
+    verified_candidate = None
     compile_status: dict[str, Any] = _rec("compile", "skipped",
                                           reason="qiskit not installed")
     # The transpile path strips and re-attaches measurements and relies on
@@ -363,33 +395,67 @@ def run_pipeline(
                 timeout_s=verify_timeout)
             verdict["elapsed_ms"] = round((time.perf_counter() - t0) * 1000, 2)
         else:
-            verdict = {"status": "skipped", "method": "mqt-qcec",
-                       "detail": "--no-verify"}
+            verdict = qcec_engine.not_requested()
 
         attempts.append({
             "candidate": cand.label,
             "gates": ir_stats(current)["gates"],
             "verdict": verdict.get("status"),
+            "reason_code": verdict.get("reason_code"),
             "equivalence": verdict.get("equivalence"),
         })
         verification = verdict
-        final_ir, final_candidate = current, cand
-        if verdict["status"] != "not_equivalent":
+        status = verdict.get("status")
+
+        # Only a proof may replace the input. `not_equivalent` is a valid
+        # counterexample: reject this candidate and try the next one.
+        # Anything inconclusive (unknown/timeout/error/skipped) is recorded
+        # and the search continues -- it is never a licence to accept.
+        if status == "verified":
+            verified_candidate = cand
+            final_ir, final_candidate = current, cand
+            acceptance = "accepted"
             break
+        if status == "not_equivalent":
+            continue
+        if not verify:
+            # Verification was switched off: there is no proof to be had, so
+            # the original circuit stays the answer and the candidate is
+            # reported but not accepted.
+            break
+        continue
+
+    if verified_candidate is None:
+        # No candidate was proved equivalent. Keep the input circuit and say
+        # so, instead of shipping the cheapest unproved rewrite.
+        final_ir, final_candidate = original, None
+        acceptance = "fallback_original"
+
+    if acceptance == "accepted":
+        verification_status = "verified"
+    elif not verify:
+        verification_status = "not_requested"
+    elif verification.get("status") == "not_equivalent":
+        verification_status = "failed"
+    else:
+        verification_status = "unverified"
 
     # `after` describes the optimizer's own output (pre-transpile); the
     # backend basis expansion is reported separately so a real gate-count
-    # win is not hidden by transpiler unrolling.
-    final_stats = ir_stats(final_candidate.ir)
+    # win is not hidden by transpiler unrolling. When nothing was proved we
+    # fell back to the input, so both sides describe the input.
+    final_stats = ir_stats(final_candidate.ir if final_candidate else original)
     compiled_stats = ir_stats(final_ir)
     stages.append(compile_status)
     stages.append(_rec("verify", verification["status"],
                        verification.get("elapsed_ms", 0.0),
-                       detail=verification.get("detail")))
+                       detail=verification.get("detail"),
+                       reason_code=verification.get("reason_code")))
     if len(attempts) > 1:
         verification["attempts"] = attempts
     if attempts:
-        verification["selected_candidate"] = final_candidate.label
+        verification["selected_candidate"] = (
+            final_candidate.label if final_candidate else "input")
 
     artifacts["compiled_ir"] = _dump_json(final_ir.to_dict(), out_dir,
                                           "03_compiled.ir.json")
@@ -408,14 +474,33 @@ def run_pipeline(
                            lean_report["elapsed_ms"],
                            detail=f"{lean_report.get('theorems', '?')} theorems"))
 
-    ok_verify = verification["status"] in ("verified", "skipped")
-    status = "ok" if ok_verify else "verification_failed"
+    # `status` keeps its historical meaning (did the run produce a proven
+    # answer?) and is never used as a stand-in for verification.
+    #   verified        -> ok
+    #   not_requested   -> ok        (the user explicitly asked for no proof)
+    #   failed          -> verification_failed
+    #   unverified      -> unverified (no evidence either way: a dependency is
+    #                                 missing, the solver was inconclusive or it
+    #                                 timed out; the input is what we report)
+    #
+    # `unverified` is deliberately not `ok`: a caller that gates on the exit
+    # code must not mistake "we could not check" for "we checked and it is
+    # fine". It is also not `verification_failed`: no counterexample exists.
+    if verification_status == "failed":
+        status = "verification_failed"
+    elif verification_status == "unverified":
+        status = "unverified"
+    else:
+        status = "ok"
 
     report = _report(input_path, stages, final_ir, artifacts, status,
                    objective=objective, original_stats=original_stats,
                    final_stats=final_stats, compiled_stats=compiled_stats,
                    verification=verification, pool=pool, chosen=final_candidate,
-                   core=core)
+                   core=core,
+                   optimization_status="completed",
+                   verification_status=verification_status,
+                   candidate_acceptance=acceptance)
     if solver_report is not None:
         report["solver"] = solver_report
     if lean_report is not None:
@@ -435,7 +520,10 @@ def run_pipeline(
 def _report(input_path, stages, final_ir, artifacts, status,
             objective: str = "balanced", original_stats=None,
             final_stats=None, compiled_stats=None, verification=None,
-            pool=None, chosen=None, core=None) -> dict[str, Any]:
+            pool=None, chosen=None, core=None,
+            optimization_status: str | None = None,
+            verification_status: str | None = None,
+            candidate_acceptance: str | None = None) -> dict[str, Any]:
     report: dict[str, Any] = {
         "tool": "qomni",
         "version": __version__,
@@ -445,12 +533,21 @@ def _report(input_path, stages, final_ir, artifacts, status,
         "stages": stages,
         "artifacts": artifacts,
     }
+    if optimization_status is not None:
+        report["optimization_status"] = optimization_status
+    if verification_status is not None:
+        report["verification_status"] = verification_status
+    if candidate_acceptance is not None:
+        report["candidate_acceptance"] = candidate_acceptance
     if core is not None:
         report["core"] = core
     if pool is not None:
         report["candidates"] = [c.brief() for c in pool]
     if chosen is not None:
         report["selected"] = chosen.label
+    elif pool is not None:
+        # Nothing was proved: the answer is the untouched input.
+        report["selected"] = "input"
     if original_stats and final_stats:
         before, after = original_stats["gates"], final_stats["gates"]
         report["metrics"] = {
@@ -538,7 +635,9 @@ def main(argv: list[str] | None = None) -> int:
                        metavar="SECONDS",
                        help="per-attempt QCEC timeout (0 disables)")
     p_opt.add_argument("--no-verify", action="store_true",
-                       help="skip the QCEC equivalence check")
+                       help="skip the QCEC equivalence check; without a proof "
+                            "the input circuit is reported unchanged "
+                            "(exit code 0)")
     p_opt.add_argument("--out-dir", default=None,
                        help="directory for IR/QASM/JSON artifacts")
     p_opt.add_argument("--json", action="store_true",
@@ -578,7 +677,11 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(report, indent=2))
         else:
             print(_human_summary(report))
-        return 0 if report["status"] in ("ok", "partial") else 1
+        # Exit codes: 0 proven or explicitly unproven; 1 a counterexample was
+        # found; 3 verification could not reach a conclusion.
+        return {"ok": 0, "partial": 0,
+                "verification_failed": 1,
+                "unverified": 3}.get(report["status"], 1)
 
     return 2
 
@@ -597,9 +700,22 @@ def _human_summary(report: dict[str, Any]) -> str:
         f"input: {report['input']}",
         f"objective: {report.get('objective', 'balanced')}",
         f"core: {_core_line(report)}",
-        "",
-        "stages:",
     ]
+    opt = report.get("optimization_status")
+    ver = report.get("verification_status")
+    acc = report.get("candidate_acceptance")
+    if opt or ver or acc:
+        lines.append(
+            "state: "
+            f"optimization={opt or '?'} "
+            f"verification={ver or '?'} "
+            f"acceptance={acc or '?'}")
+        if ver == "unverified":
+            reason = (report.get("verification") or {}).get("reason_code")
+            lines.append(
+                "note: equivalence was NOT proved"
+                f"{f' ({reason})' if reason else ''}")
+    lines += ["", "stages:"]
     for s in report["stages"]:
         detail = s.get("detail") or s.get("reason") or s.get("error") or ""
         lines.append(f"  [{s['status']:>7}] {s['stage']:<8} "
@@ -618,6 +734,14 @@ def _human_summary(report: dict[str, Any]) -> str:
                 f"depth={c['depth']:>3} 2q={c['two_qubit']:>3} "
                 f"route={c.get('routing', 0):>3}")
 
+    if "candidates" in report and report.get("candidate_acceptance") == "fallback_original":
+        lines += ["", "note: no candidate was proved equivalent; "
+                          "the input circuit is the reported answer"]
+    if report.get("status") == "partial" and not report.get("candidates"):
+        lines += ["", "note: static regions were proved; symbolic parameters and "
+                          "dynamic control flow were preserved but not included "
+                          "in that proof"]
+
     if "metrics" in report:
         m = report["metrics"]
         lines += [
@@ -625,21 +749,32 @@ def _human_summary(report: dict[str, Any]) -> str:
             "metrics:",
             f"  gates:     {m['gates_before']} -> {m['gates_after']} "
             f"({m['gate_reduction_pct']:+.2f}%)",
-            f"  T-count:   {m['t_count_before']} -> {m['t_count_after']}",
-            f"  depth:     {m['depth_before']} -> {m['depth_after']}",
-            f"  two-qubit: {m['two_qubit_before']} -> {m['two_qubit_after']}",
         ]
+        # A metric that could not be measured is reported as such, never as 0.
+        for label, before_key, after_key in (
+                ("T-count", "t_count_before", "t_count_after"),
+                ("depth", "depth_before", "depth_after"),
+                ("two-qubit", "two_qubit_before", "two_qubit_after")):
+            before, after = m.get(before_key), m.get(after_key)
+            if before is None or after is None:
+                lines.append(f"  {label + ':':<10} unavailable")
+            else:
+                lines.append(f"  {label + ':':<10} {before} -> {after}")
         if "compiled" in m:
             c = m["compiled"]
             lines.append(f"  compiled:  {c['gates']} gates, depth {c['depth']} "
                          f"(backend basis; transpile may expand gates)")
     if "verification" in report:
         v = report["verification"]
-        lines.append(f"verification: {v['status']} ({v['method']})")
+        reason = v.get("reason_code")
+        suffix = f", {reason}" if reason else ""
+        lines.append(f"verification: {v['status']} ({v['method']}{suffix})")
         if v.get("equivalence"):
             lines.append(f"  verdict: {v['equivalence']}")
         for a in v.get("attempts", [])[1:]:
-            lines.append(f"  retried: {a['candidate']} -> {a['verdict']}")
+            rc = a.get("reason_code") or ""
+            lines.append(f"  retried: {a['candidate']} -> {a['verdict']}"
+                         f"{f' ({rc})' if rc else ''}")
     for k, v in report.get("artifacts", {}).items():
         if v:
             lines.append(f"artifact {k}: {v}")
